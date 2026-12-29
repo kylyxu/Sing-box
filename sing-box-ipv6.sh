@@ -385,6 +385,19 @@ update_sub() {
     chmod 644 "${work_dir}/sub.txt"
 }
 
+get_sub_path() {
+    if [ -f "${work_dir}/sub_path" ] && [ -n "$(cat "${work_dir}/sub_path" 2>/dev/null)" ]; then
+        cat "${work_dir}/sub_path"
+    else
+        local sp
+        sp=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 32)
+        mkdir -p "${work_dir}"
+        echo "${sp}" > "${work_dir}/sub_path"
+        chmod 600 "${work_dir}/sub_path"
+        echo "${sp}"
+    fi
+}
+
 get_sub_port() {
     local port=""
     if [ -f /etc/nginx/conf.d/sing-box.conf ]; then
@@ -400,7 +413,9 @@ get_sub_port() {
 
 print_sub_links() {
     local server_ip="$1" sub_port="$2"
-    local sub_url="http://${server_ip}:${sub_port}/$password"
+    local sub_path sub_url
+    sub_path=$(get_sub_path)
+    sub_url="http://${server_ip}:${sub_port}/${sub_path}"
     green "\nV2rayN / Shadowrocket / Nekobox 订阅链接：\n${purple}${sub_url}${re}"
     [ -x "${work_dir}/qrencode" ] && "${work_dir}/qrencode" "${sub_url}"
     yellow "=========================================================================================="
@@ -456,8 +471,9 @@ add_nginx_conf() {
     mkdir -p /etc/nginx/conf.d
     [[ -f "/etc/nginx/conf.d/sing-box.conf" ]] && cp /etc/nginx/conf.d/sing-box.conf /etc/nginx/conf.d/sing-box.conf.bak.sb
 
-    local nginx_port
+    local nginx_port sub_path
     nginx_port=$(get_sub_port)
+    sub_path=$(get_sub_path)
 
     cat > /etc/nginx/conf.d/sing-box.conf << EOF
 server {
@@ -467,7 +483,7 @@ server {
     add_header X-Frame-Options DENY;
     add_header X-Content-Type-Options nosniff;
 
-    location = /$password {
+    location = /${sub_path} {
         alias ${work_dir}/sub.txt;
         default_type 'text/plain; charset=utf-8';
         add_header Cache-Control "no-cache, no-store, must-revalidate";
@@ -684,7 +700,9 @@ disable_open_sub() {
             server_ip=$(get_realip) || return 1
             sub_port=$(get_sub_port)
             nginx -t > /dev/null 2>&1 && { nginx -s reload > /dev/null 2>&1 || start_nginx > /dev/null 2>&1; }
-            green "\n订阅链接: ${purple}http://${server_ip}:${sub_port}/$password${re}\n"
+            local sub_path
+            sub_path=$(get_sub_path)
+            green "\n订阅链接: ${purple}http://${server_ip}:${sub_port}/${sub_path}${re}\n"
             ;;
         3)
             reading "请输入新的订阅端口 (1-65535，回车随机): " sub_port
