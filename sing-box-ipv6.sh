@@ -675,7 +675,7 @@ ExecStart=${work_dir}/apply_hy2_hop.sh
 WantedBy=multi-user.target
 EOF
         systemctl daemon-reload
-        systemctl enable hy2-port-hop.service > /dev/null 2>&1
+        systemctl enable --now hy2-port-hop.service > /dev/null 2>&1
     fi
 }
 
