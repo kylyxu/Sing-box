@@ -19,6 +19,37 @@ Telegram交流反馈群组：https://t.me/eooceu
 
 </div>
 
+# 0：纯 IPv6 版（仅 Hysteria2 + VLESS-Reality）
+* 脚本文件：`sing-box-ipv6.sh`（不修改原 `sing-box.sh`）
+* 仅支持纯 IPv6 / IPv6 环境，节点地址与订阅链接均使用 IPv6，Nginx 订阅仅监听 IPv6
+* 仅保留 Hysteria2 和 VLESS-Reality 两个协议，无 Argo、无 WARP 分流
+* 可选环境变量：`PORT`（VLESS 端口，Hysteria2 自动使用 `PORT + 2`，订阅端口为 `PORT + 1`）
+
+## 纯 IPv6 版交互式一键安装
+```
+bash <(curl -6 -Ls https://raw.githubusercontent.com/kylyxu/Sing-box/main/sing-box-ipv6.sh)
+```
+
+## 纯 IPv6 版无交互一键安装（自动装好直接输出节点和订阅）
+```
+bash <(curl -6 -Ls https://raw.githubusercontent.com/kylyxu/Sing-box/main/sing-box-ipv6.sh) -i
+```
+
+## 纯 IPv6 版指定端口无交互安装（示例：VLESS=20000，hy2=20002，订阅=20001）
+```
+PORT=20000 bash <(curl -6 -Ls https://raw.githubusercontent.com/kylyxu/Sing-box/main/sing-box-ipv6.sh) -i
+```
+
+### 纯 IPv6 版快捷指令
+安装后支持快捷指令 `sb`：
+```
+sb          # 进入交互式菜单
+sb -c       # 查看节点信息和订阅链接
+sb -r       # 重启 sing-box
+sb -u       # 无交互卸载 sing-box（含 nginx）
+sb -h       # 显示帮助
+```
+
 
 # 1：vps一键命令，已集成到ssh工具箱中
 * 注意nat小鸡安装完一键脚本之后需手动更改订阅端口和节点端口在允许范围内的端口，否则节点不通
