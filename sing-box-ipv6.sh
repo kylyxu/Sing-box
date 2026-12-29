@@ -200,6 +200,8 @@ install_singbox() {
 
     local nginx_port=$((vless_port + 1))
     local hy2_port=$((vless_port + 2))
+    local hop_min=$((hy2_port + 1000))
+    local hop_max=$((hop_min + 500))
     local uuid=$(cat /proc/sys/kernel/random/uuid)
     local reality_out private_key public_key fingerprint
     reality_out=$("${work_dir}/sing-box" generate reality-keypair)
@@ -207,7 +209,7 @@ install_singbox() {
     public_key=$(echo "${reality_out}" | awk '/PublicKey:/ {print $2}')
     echo "$public_key" > "${work_dir}/reality_pub.key"
 
-    allow_port ${vless_port}/tcp ${nginx_port}/tcp ${hy2_port}/udp > /dev/null 2>&1
+    allow_port ${vless_port}/tcp ${nginx_port}/tcp ${hy2_port}/udp ${hop_min}/udp ${hop_max}/udp > /dev/null 2>&1
 
     openssl ecparam -genkey -name prime256v1 -out "${work_dir}/private.key" >/dev/null 2>&1
     openssl req -new -x509 -days 3650 -key "${work_dir}/private.key" -out "${work_dir}/cert.pem" -subj "/CN=www.bing.com" >/dev/null 2>&1
@@ -302,6 +304,7 @@ EOF
 }
 EOF
     rm -f "${conf_dir}/endpoints.json" "${conf_dir}/route.json"
+    echo "${hop_min}:${hop_max}" > "${work_dir}/hy2_hop.conf"
 }
 
 main_systemd_services() {
@@ -590,11 +593,14 @@ auto_install() {
         exit 1
     fi
 
+    apply_hy2_hop_rules
+    save_hy2_hop_service
+
     sleep 3
     get_info
     add_nginx_conf
     create_shortcut
-    green "\nsing-box 安装完成\n"
+    green "\nsing-box 安装完成（已开启 Hysteria2 端口跳跃）\n"
 }
 
 auto_uninstall() {
