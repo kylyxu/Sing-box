@@ -441,7 +441,15 @@ get_info() {
     public_key=$(cat "${work_dir}/reality_pub.key" 2>/dev/null)
     fingerprint=$(openssl x509 -noout -fingerprint -sha256 -in "${work_dir}/cert.pem" 2>/dev/null | cut -d'=' -f2 | sed 's/:/%3A/g')
 
-    hy2_url="hysteria2://${uuid}@${server_ip}:${hy2_port}?sni=${hy2_sni}&insecure=1&pinSHA256=${fingerprint}&alpn=h3&obfs=none#${isp}-Hy2"
+    local mport_param=""
+    if [ -s "${work_dir}/hy2_hop.conf" ]; then
+        local hop_range min_port max_port
+        hop_range=$(cat "${work_dir}/hy2_hop.conf")
+        min_port=${hop_range%%:*}
+        max_port=${hop_range##*:}
+        mport_param="&mport=${hy2_port},${min_port}-${max_port}"
+    fi
+    hy2_url="hysteria2://${uuid}@${server_ip}:${hy2_port}?sni=${hy2_sni}&insecure=1&pinSHA256=${fingerprint}&alpn=h3&obfs=none${mport_param}#${isp}-Hy2"
     vless_url="vless://${uuid}@${server_ip}:${vless_port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${vless_sni}&fp=firefox&pbk=${public_key}&type=tcp&headerType=none#${isp}-VLESS"
 
     cat > "${client_dir}" << EOF
@@ -525,6 +533,11 @@ EOF
 }
 
 uninstall_core() {
+    clear_hy2_hop_rules
+    if command_exists systemctl; then
+        systemctl disable --now hy2-port-hop.service > /dev/null 2>&1
+        rm -f /etc/systemd/system/hy2-port-hop.service
+    fi
     if command_exists rc-service; then
         rc-service sing-box stop > /dev/null 2>&1
         rc-service nginx stop > /dev/null 2>&1
@@ -592,6 +605,115 @@ auto_uninstall() {
     green "\nsing-box 已完全卸载!\n"
 }
 
+# 应用 Hysteria2 端口跳跃规则（专用 NAT 链 + INPUT 放行）
+apply_hy2_hop_rules() {
+    [ -s "${work_dir}/hy2_hop.conf" ] || return 1
+    local hop_range min_port max_port listen_port
+    hop_range=$(cat "${work_dir}/hy2_hop.conf")
+    min_port=${hop_range%%:*}
+    max_port=${hop_range##*:}
+    listen_port=$(jq -r ".inbounds[] | select(.type == \"hysteria2\") | .listen_port" "${conf_dir}/inbounds.json")
+    [ -z "${listen_port}" ] || [ "${listen_port}" = "null" ] && return 1
+
+    command_exists ip6tables || { red "未找到 ip6tables"; return 1; }
+    ip6tables -t nat -N HY2_HOP 2>/dev/null || true
+    ip6tables -t nat -F HY2_HOP
+    ip6tables -t nat -A HY2_HOP -p udp --dport ${min_port}:${max_port} -j DNAT --to-destination :${listen_port}
+    ip6tables -t nat -C PREROUTING -j HY2_HOP 2>/dev/null || ip6tables -t nat -I PREROUTING -j HY2_HOP
+    ip6tables -C INPUT -p udp --dport ${min_port}:${max_port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT 3 -p udp --dport ${min_port}:${max_port} -j ACCEPT
+    allow_port ${min_port}/udp > /dev/null 2>&1
+}
+
+# 卸载/关闭端口跳跃规则
+clear_hy2_hop_rules() {
+    if command_exists ip6tables; then
+        while ip6tables -t nat -D PREROUTING -j HY2_HOP 2>/dev/null; do :; done
+        ip6tables -t nat -F HY2_HOP 2>/dev/null || true
+        ip6tables -t nat -X HY2_HOP 2>/dev/null || true
+        if [ -s "${work_dir}/hy2_hop.conf" ]; then
+            local hop_range min_port max_port
+            hop_range=$(cat "${work_dir}/hy2_hop.conf")
+            min_port=${hop_range%%:*}
+            max_port=${hop_range##*:}
+            while ip6tables -D INPUT -p udp --dport ${min_port}:${max_port} -j ACCEPT 2>/dev/null; do :; done
+        fi
+    fi
+}
+
+save_hy2_hop_service() {
+    if command_exists systemctl && [ -d /run/systemd/system ]; then
+        # 直接写入自包含的恢复脚本，避免依赖外部变量
+        cat > "${work_dir}/apply_hy2_hop.sh" << EOF
+#!/bin/bash
+EOF
+        declare -f apply_hy2_hop_rules clear_hy2_hop_rules >> "${work_dir}/apply_hy2_hop.sh"
+        cat >> "${work_dir}/apply_hy2_hop.sh" << EOF
+export work_dir="${work_dir}" conf_dir="${conf_dir}"
+command_exists() { command -v "\$1" >/dev/null 2>&1; }
+allow_port() { :; }
+apply_hy2_hop_rules
+EOF
+        chmod +x "${work_dir}/apply_hy2_hop.sh"
+        cat > /etc/systemd/system/hy2-port-hop.service << EOF
+[Unit]
+Description=Hysteria2 IPv6 Port Hopping (DNAT)
+After=network-online.target sing-box.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=${work_dir}/apply_hy2_hop.sh
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload
+        systemctl enable hy2-port-hop.service > /dev/null 2>&1
+    fi
+}
+
+add_hy2_port_hop() {
+    purple "Hysteria2 端口跳跃（纯 IPv6 通过 ip6tables DNAT 实现）
+"
+    local min_port max_port
+    reading "请输入跳跃起始端口 (回车默认 40000): " min_port
+    [ -z "${min_port}" ] && min_port=40000
+    reading "请输入跳跃结束端口 (回车默认起始端口+100): " max_port
+    [ -z "${max_port}" ] && max_port=$((min_port + 100))
+
+    if ! [[ "${min_port}" =~ ^[0-9]+$ ]] || ! [[ "${max_port}" =~ ^[0-9]+$ ]] ||        [ "${min_port}" -lt 1024 ] || [ "${max_port}" -gt 65535 ] || [ "${min_port}" -ge "${max_port}" ]; then
+        red "端口范围不合法（需满足 1024 <= 起始端口 < 结束端口 <= 65535）"
+        return 1
+    fi
+
+    local cur_hy2_port
+    cur_hy2_port=$(jq -r ".inbounds[] | select(.type == \"hysteria2\") | .listen_port" "${conf_dir}/inbounds.json")
+    if [ "${min_port}" -le "${cur_hy2_port}" ] && [ "${max_port}" -ge "${cur_hy2_port}" ]; then
+        yellow "提示：跳跃区间包含当前监听端口 ${cur_hy2_port}，这是允许的。"
+    fi
+
+    mkdir -p "${work_dir}"
+    clear_hy2_hop_rules
+    echo "${min_port}:${max_port}" > "${work_dir}/hy2_hop.conf"
+    apply_hy2_hop_rules || { red "写入端口跳跃规则失败"; return 1; }
+    save_hy2_hop_service
+    green "端口跳跃已开启：UDP ${min_port}-${max_port} -> 本机 ${cur_hy2_port}"
+    get_info
+}
+
+del_hy2_port_hop() {
+    clear_hy2_hop_rules
+    rm -f "${work_dir}/hy2_hop.conf" "${work_dir}/apply_hy2_hop.sh"
+    if command_exists systemctl; then
+        systemctl disable --now hy2-port-hop.service > /dev/null 2>&1
+        rm -f /etc/systemd/system/hy2-port-hop.service
+        systemctl daemon-reload
+    fi
+    green "Hysteria2 端口跳跃已关闭"
+    [ -f "${client_dir}" ] && get_info
+}
+
 change_config() {
     if [ ! -f "${conf_dir}/inbounds.json" ]; then
         yellow "sing-box 尚未安装！"; sleep 1; return
@@ -619,6 +741,7 @@ change_config() {
                 "$inbounds_file" > "${inbounds_file}.tmp" && mv "${inbounds_file}.tmp" "$inbounds_file"
             allow_port ${new_port}/udp > /dev/null 2>&1
             restart_singbox
+            [ -s "${work_dir}/hy2_hop.conf" ] && { apply_hy2_hop_rules && save_hy2_hop_service; }
             get_info
             ;;
         2)
@@ -670,6 +793,8 @@ change_config() {
             restart_singbox
             get_info
             ;;
+        6) add_hy2_port_hop ;;
+        7) del_hy2_port_hop ;;
         0) return ;;
         *) red "无效的选项" ;;
     esac
